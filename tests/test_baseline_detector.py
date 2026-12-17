@@ -177,25 +177,6 @@ def test_zero_duration_baseline_skips_volume_detection():
     )
 
 
-def test_zero_duration_baseline_skips_volume_detection():
-    detector = BaselineDetector()
-
-    baseline = mature_baseline()
-    baseline["total_events"] = 10
-    baseline["observation_window_seconds"] = 0
-
-    findings = detector.detect(
-        make_event(),
-        baseline,
-        recent_event_count=100,
-    )
-
-    assert not any(
-        finding["type"] == "EXCESSIVE_ACTIVITY"
-        for finding in findings
-    )
-
-
 def test_invalid_recent_event_count():
     detector = BaselineDetector()
 

@@ -17,12 +17,6 @@ DATABASE_FILE = PROJECT_ROOT / "agentshield.db"
 RISK_RULES_FILE = PROJECT_ROOT / "configs" / "risk_rules.json"
 EXPORTS_DIR = PROJECT_ROOT / "exports"
 
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATABASE_FILE = PROJECT_ROOT / "agentshield.db"
-RISK_RULES_FILE = PROJECT_ROOT / "configs" / "risk_rules.json"
-
-
 def build_action(record):
     """Convert a stored event record into an AgentAction."""
     return AgentAction(
@@ -288,7 +282,6 @@ def main():
             print("Incident number out of range.")
             continue
 
- #       investigate_incident(
         selected = summaries[selection - 1]
         records = investigate_incident(
             selected,
