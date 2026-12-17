@@ -7,6 +7,15 @@ from datetime import datetime
 from src.action import AgentAction
 from src.risk import RiskEngine
 from src.storage import EventStorage
+from src.export import (
+    export_incident_summaries,
+    export_incident_timeline,
+)
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DATABASE_FILE = PROJECT_ROOT / "agentshield.db"
+RISK_RULES_FILE = PROJECT_ROOT / "configs" / "risk_rules.json"
+EXPORTS_DIR = PROJECT_ROOT / "exports"
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +33,16 @@ def build_action(record):
         result=record["result"],
     )
 
+def resolve_export_path(default_filename):
+    """Prompt for a CSV destination path and ensure its parent folder exists."""
+    default_path = EXPORTS_DIR / default_filename
+    entered = input(
+        f"Export path (Enter for {default_path}): "
+    ).strip()
+
+    destination = Path(entered) if entered else default_path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    return destination
 
 def list_incidents(
     storage,
@@ -172,6 +191,7 @@ def investigate_incident(summary, storage, risk_engine):
         "not the original incident risk score. Historical "
         "behavioral findings were not persisted with these events."
     )
+    return records
 
 
 def main():
@@ -199,6 +219,7 @@ def main():
         print("C - Clear all filters")
         print("R - Refresh incident list")
         print("Q - Quit")
+        print("E - Export current incident list to CSV")
 
         choice = input("\nYour choice: ").strip()
 
@@ -236,6 +257,27 @@ def main():
             print("All filters cleared.")
             continue
 
+        if choice.lower() == "e":
+            if not summaries:
+                print("No incidents to export.")
+                continue
+
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            try:
+                destination = resolve_export_path(
+                    f"incident_summaries_{timestamp}.csv"
+                )
+                saved_path = export_incident_summaries(
+                    summaries,
+                    destination,
+                )
+                print(
+                    f"Exported {len(summaries)} incident(s) to {saved_path}"
+                )
+            except OSError as error:
+                print(f"Export failed: {error}")
+            continue
+
         try:
             selection = int(choice)
         except ValueError:
@@ -246,13 +288,37 @@ def main():
             print("Incident number out of range.")
             continue
 
-        investigate_incident(
-            summaries[selection - 1],
+ #       investigate_incident(
+        selected = summaries[selection - 1]
+        records = investigate_incident(
+            selected,
             storage,
             risk_engine,
         )
 
-        input("\nPress Enter to return to the incident list...")
+        post_choice = input(
+            "\nPress E to export this timeline to CSV, or Enter to return: "
+        ).strip()
+
+        if post_choice.lower() == "e" and records:
+            run_short = str(selected["run_id"])[:8]
+            default_name = (
+                f"{selected['incident_id']}_{run_short}_timeline.csv"
+            )
+            try:
+                destination = resolve_export_path(default_name)
+                saved_path = export_incident_timeline(
+                    records,
+                    destination,
+                    risk_engine,
+                )
+                print(
+                    f"Exported {len(records)} event(s) to {saved_path}"
+                )
+            except OSError as error:
+                print(f"Export failed: {error}")
+            input("\nPress Enter to return to the incident list...")
+
 
 
 if __name__ == "__main__":
