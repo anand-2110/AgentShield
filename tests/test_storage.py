@@ -7,6 +7,7 @@ import pytest
 
 from src.action import AgentAction
 from src.storage import EventStorage
+from src.incident import Incident
 
 
 @pytest.fixture
@@ -278,3 +279,273 @@ def test_get_incident_summaries_filters_by_run(storage):
 
     assert len(summaries) == 1
     assert summaries[0]["run_id"] == "run-A"
+
+def make_incident(
+    incident_id="INC-0001",
+    agent_name="Database-Agent",
+    events=None,
+    incident_risk=70,
+    severity="HIGH",
+    status="NEW",
+    findings=None,
+    risk_factors=None,
+    start_time=datetime(2026, 10, 25, 12, 0, 0),
+    end_time=datetime(2026, 10, 25, 12, 0, 10),
+):
+    return Incident(
+        incident_id=incident_id,
+        agent_name=agent_name,
+        start_time=start_time,
+        end_time=end_time,
+        events=(
+            events
+            if events is not None
+            else [make_action(agent_name=agent_name)]
+        ),
+        risk_factors=risk_factors if risk_factors is not None else [],
+        findings=findings if findings is not None else [],
+        incident_risk=incident_risk,
+        severity=severity,
+        status=status,
+    )
+
+
+def test_save_and_get_incident(storage):
+    events = [
+        make_action(
+            agent_name="HR-Agent",
+            action_type="READ_FILE",
+            resource="payroll.csv",
+            result="DENIED",
+        ),
+        make_action(
+            agent_name="HR-Agent",
+            action_type="READ_FILE",
+            resource="candidate.pdf",
+            result="ALLOWED",
+        ),
+    ]
+    findings = [
+        {
+            "type": "SUSPICIOUS_DATA_FLOW",
+            "severity": "HIGH",
+            "confidence": 0.95,
+        }
+    ]
+    risk_factors = [{"type": "POLICY_VIOLATION", "risk": 30}]
+    correlations = [
+        {
+            "type": "CORRELATED_SUSPICIOUS_ACTIVITY",
+            "rule": "policy_to_privilege",
+            "risk_bonus": 20,
+        }
+    ]
+    incident = make_incident(
+        incident_id="INC-0001",
+        agent_name="HR-Agent",
+        events=events,
+        incident_risk=85,
+        severity="HIGH",
+        findings=findings,
+        risk_factors=risk_factors,
+    )
+
+    storage.save_incident(
+        "run-inc-001",
+        incident,
+        summary={"description": "Sensitive file access followed by network activity."},
+        correlations=correlations,
+    )
+
+    saved = storage.get_incident("INC-0001", "run-inc-001")
+
+    assert saved is not None
+    assert saved["run_id"] == "run-inc-001"
+    assert saved["incident_id"] == "INC-0001"
+    assert saved["agent_name"] == "HR-Agent"
+    assert saved["start_time"] == "2026-10-25T12:00:00"
+    assert saved["end_time"] == "2026-10-25T12:00:10"
+    assert saved["event_count"] == 2
+    assert saved["denied_count"] == 1
+    assert saved["incident_risk"] == 85
+    assert saved["severity"] == "HIGH"
+    assert saved["status"] == "NEW"
+    assert saved["description"] == (
+        "Sensitive file access followed by network activity."
+    )
+    assert saved["findings"] == findings
+    assert saved["risk_factors"] == risk_factors
+    assert saved["correlations"] == correlations
+
+
+def test_save_incident_requires_run_id(storage):
+    with pytest.raises(ValueError):
+        storage.save_incident("", make_incident())
+
+
+def test_save_incident_rejects_invalid_status(storage):
+    incident = make_incident(status="CLOSED")
+
+    with pytest.raises(ValueError):
+        storage.save_incident("run-inc-002", incident)
+
+
+def test_save_incident_upserts_existing_record(storage):
+    incident = make_incident(incident_risk=40, severity="MEDIUM", status="NEW")
+    storage.save_incident("run-upsert", incident, summary={"description": "First"})
+
+    incident.incident_risk = 90
+    incident.severity = "CRITICAL"
+    incident.update_status("INVESTIGATING")
+    storage.save_incident("run-upsert", incident, summary={"description": "Updated"})
+
+    all_rows = storage.get_stored_incidents(run_id="run-upsert")
+    assert len(all_rows) == 1
+    assert all_rows[0]["incident_risk"] == 90
+    assert all_rows[0]["severity"] == "CRITICAL"
+    assert all_rows[0]["status"] == "INVESTIGATING"
+    assert all_rows[0]["description"] == "Updated"
+
+
+def test_get_incident_returns_none_when_missing(storage):
+    assert storage.get_incident("INC-9999", "run-missing") is None
+
+
+@pytest.mark.parametrize(
+    ("incident_id", "run_id"),
+    [
+        ("", "run-A"),
+        ("INC-0001", ""),
+        (None, "run-A"),
+        ("INC-0001", None),
+    ],
+)
+def test_get_incident_requires_both_ids(storage, incident_id, run_id):
+    with pytest.raises(ValueError):
+        storage.get_incident(incident_id, run_id)
+
+
+def test_get_stored_incidents_filters(storage):
+    storage.save_incident(
+        "run-A",
+        make_incident(
+            incident_id="INC-0001",
+            agent_name="Database-Agent",
+            events=[make_action(agent_name="Database-Agent", result="DENIED")],
+            incident_risk=90,
+            severity="CRITICAL",
+            status="NEW",
+            end_time=datetime(2026, 10, 25, 12, 1, 0),
+        ),
+    )
+    storage.save_incident(
+        "run-A",
+        make_incident(
+            incident_id="INC-0002",
+            agent_name="HR-Agent",
+            events=[make_action(agent_name="HR-Agent", result="ALLOWED")],
+            incident_risk=10,
+            severity="LOW",
+            status="RESOLVED",
+            end_time=datetime(2026, 10, 25, 12, 2, 0),
+        ),
+    )
+    storage.save_incident(
+        "run-B",
+        make_incident(
+            incident_id="INC-0001",
+            agent_name="Database-Agent",
+            events=[make_action(agent_name="Database-Agent", result="DENIED")],
+            incident_risk=65,
+            severity="HIGH",
+            status="INVESTIGATING",
+            end_time=datetime(2026, 10, 25, 12, 3, 0),
+        ),
+    )
+
+    assert len(storage.get_stored_incidents(agent_name="Database-Agent")) == 2
+    assert len(storage.get_stored_incidents(run_id="run-A")) == 2
+    assert len(storage.get_stored_incidents(status="INVESTIGATING")) == 1
+    assert len(storage.get_stored_incidents(severity="CRITICAL")) == 1
+    assert len(storage.get_stored_incidents(denied_only=True)) == 2
+    assert (
+        storage.get_stored_incidents(
+            agent_name="Database-Agent",
+            run_id="run-B",
+            status="INVESTIGATING",
+            severity="HIGH",
+            denied_only=True,
+        )[0]["incident_id"]
+        == "INC-0001"
+    )
+
+
+def test_get_stored_incidents_rejects_invalid_status(storage):
+    with pytest.raises(ValueError):
+        storage.get_stored_incidents(status="UNKNOWN")
+
+
+def test_update_incident_status(storage):
+    storage.save_incident("run-status", make_incident(status="NEW"))
+
+    updated = storage.update_incident_status(
+        "INC-0001",
+        "run-status",
+        "INVESTIGATING",
+    )
+
+    assert updated is True
+    assert storage.get_incident("INC-0001", "run-status")["status"] == "INVESTIGATING"
+
+
+def test_update_incident_status_returns_false_when_missing(storage):
+    assert (
+        storage.update_incident_status("INC-9999", "run-missing", "RESOLVED")
+        is False
+    )
+
+
+def test_update_incident_status_rejects_invalid_status(storage):
+    with pytest.raises(ValueError):
+        storage.update_incident_status("INC-0001", "run-status", "INVALID")
+
+
+def test_legacy_database_gains_incidents_table(tmp_path):
+    database_file = tmp_path / "legacy_events_only.db"
+
+    with sqlite3.connect(database_file) as connection:
+        connection.execute("""
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                action_type TEXT NOT NULL,
+                resource TEXT NOT NULL,
+                timestamp TEXT NOT NULL,
+                result TEXT NOT NULL,
+                incident_id TEXT
+            )
+        """)
+        connection.execute(
+            """
+            INSERT INTO events (
+                run_id, agent_name, action_type,
+                resource, timestamp, result, incident_id
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "legacy-run",
+                "Legacy-Agent",
+                "READ_FILE",
+                "notes.txt",
+                "2026-10-24T10:00:00",
+                "ALLOWED",
+                "INC-0001",
+            ),
+        )
+
+    storage = EventStorage(database_file=str(database_file))
+
+    assert len(storage.get_event_records("legacy-run")) == 1
+    assert storage.get_stored_incidents() == []

@@ -16,6 +16,12 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATABASE_FILE = PROJECT_ROOT / "agentshield.db"
 RISK_RULES_FILE = PROJECT_ROOT / "configs" / "risk_rules.json"
 EXPORTS_DIR = PROJECT_ROOT / "exports"
+STATUS_CHOICES = (
+    "NEW",
+    "INVESTIGATING",
+    "RESOLVED",
+    "FALSE_POSITIVE",
+)
 
 def build_action(record):
     """Convert a stored event record into an AgentAction."""
@@ -37,6 +43,85 @@ def resolve_export_path(default_filename):
     destination = Path(entered) if entered else default_path
     destination.parent.mkdir(parents=True, exist_ok=True)
     return destination
+
+def _format_entry(entry):
+    """Format a finding, risk factor, or correlation dict cleanly."""
+    if not isinstance(entry, dict):
+        return str(entry)
+
+    label = entry.get("type") or entry.get("rule") or "ENTRY"
+    details = [
+        f"{key}={value}"
+        for key, value in entry.items()
+        if key != "type"
+    ]
+    return f"{label} ({', '.join(details)})" if details else str(label)
+
+
+def display_stored_assessment(stored_incident):
+    """Print the persisted incident risk assessment, status, and findings."""
+    print("\nStored Incident Assessment:")
+    print(f"  Status:        {stored_incident['status']}")
+    print(f"  Severity:      {stored_incident['severity']}")
+    print(f"  Incident Risk: {stored_incident['incident_risk']}")
+
+    description = stored_incident.get("description", "")
+    if description:
+        print(f"  Description:   {description}")
+
+    for title, key in (
+        ("Findings", "findings"),
+        ("Risk Factors", "risk_factors"),
+        ("Correlations", "correlations"),
+    ):
+        items = stored_incident.get(key) or []
+        if not items:
+            print(f"  {title}: none")
+            continue
+
+        print(f"  {title} ({len(items)}):")
+        for item in items:
+            print(f"    - {_format_entry(item)}")
+
+
+def prompt_status_update(stored_incident, storage):
+    """Prompt for a new triage status and persist it to SQLite."""
+    print(f"\nCurrent status: {stored_incident['status']}")
+    for index, status in enumerate(STATUS_CHOICES, start=1):
+        print(f"  {index} - {status}")
+
+    selection = input(
+        "Select new status number (Enter to cancel): "
+    ).strip()
+
+    if not selection:
+        print("Status update cancelled.")
+        return None
+
+    try:
+        choice_index = int(selection) - 1
+    except ValueError:
+        print("Invalid selection.")
+        return None
+
+    if choice_index < 0 or choice_index >= len(STATUS_CHOICES):
+        print("Status number out of range.")
+        return None
+
+    new_status = STATUS_CHOICES[choice_index]
+    updated = storage.update_incident_status(
+        stored_incident["incident_id"],
+        stored_incident["run_id"],
+        new_status,
+    )
+
+    if updated:
+        stored_incident["status"] = new_status
+        print(f"Updated status to {new_status}.")
+        return new_status
+
+    print("Incident record not found; status was not updated.")
+    return None
 
 def list_incidents(
     storage,
@@ -134,6 +219,13 @@ def investigate_incident(summary, storage, risk_engine):
     print(f"End:         {summary['end_time']}")
     print(f"Events:      {len(actions)}")
 
+    stored_incident = storage.get_incident(
+        summary["incident_id"],
+        summary["run_id"],
+    )
+    if stored_incident is not None:
+        display_stored_assessment(stored_incident)
+
     print("\n=== Event Timeline ===")
 
     for action in sorted(actions, key=lambda item: item.timestamp):
@@ -180,11 +272,12 @@ def investigate_incident(summary, storage, risk_engine):
     else:
         print("  None identified by the configured action rules.")
 
-    print(
-        "\nNote: This is an action-level risk assessment, "
-        "not the original incident risk score. Historical "
-        "behavioral findings were not persisted with these events."
-    )
+    if stored_incident is None:
+        print(
+            "\nNote: Action risk scores are calculated from current rules, "
+            "not the original incident risk score. Historical "
+            "behavioral findings were not persisted with these events."
+        )
     return records
 
 
@@ -288,29 +381,62 @@ def main():
             storage,
             risk_engine,
         )
+        stored_incident = storage.get_incident(
+            selected["incident_id"],
+            selected["run_id"],
+        )
 
-        post_choice = input(
-            "\nPress E to export this timeline to CSV, or Enter to return: "
-        ).strip()
+        while True:
+            if stored_incident is not None:
+                prompt = (
+                    "\nPress S to update status, E to export this timeline "
+                    "to CSV, or Enter to return: "
+                )
+            else:
+                prompt = (
+                    "\nPress E to export this timeline to CSV, "
+                    "or Enter to return: "
+                )
 
-        if post_choice.lower() == "e" and records:
-            run_short = str(selected["run_id"])[:8]
-            default_name = (
-                f"{selected['incident_id']}_{run_short}_timeline.csv"
-            )
-            try:
-                destination = resolve_export_path(default_name)
-                saved_path = export_incident_timeline(
-                    records,
-                    destination,
-                    risk_engine,
+            post_choice = input(prompt).strip().lower()
+
+            if not post_choice:
+                break
+
+            if post_choice == "s":
+                if stored_incident is None:
+                    print(
+                        "Status cannot be updated: this legacy incident "
+                        "has no saved row in the incidents table."
+                    )
+                    continue
+                prompt_status_update(stored_incident, storage)
+                continue
+
+            if post_choice == "e":
+                if not records:
+                    print("No events to export.")
+                    continue
+
+                run_short = str(selected["run_id"])[:8]
+                default_name = (
+                    f"{selected['incident_id']}_{run_short}_timeline.csv"
                 )
-                print(
-                    f"Exported {len(records)} event(s) to {saved_path}"
-                )
-            except OSError as error:
-                print(f"Export failed: {error}")
-            input("\nPress Enter to return to the incident list...")
+                try:
+                    destination = resolve_export_path(default_name)
+                    saved_path = export_incident_timeline(
+                        records,
+                        destination,
+                        risk_engine,
+                    )
+                    print(
+                        f"Exported {len(records)} event(s) to {saved_path}"
+                    )
+                except OSError as error:
+                    print(f"Export failed: {error}")
+                continue
+
+            print("Unrecognized option.")
 
 
 

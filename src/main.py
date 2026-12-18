@@ -236,6 +236,13 @@ for incident in incident_manager.get_incidents():
     incident.severity = risk_engine.severity(incident_risk)
     summary = summary_generator.generate(incident)
 
+    storage.save_incident(
+        run_id,
+        incident,
+        summary=summary,
+        correlations=correlations,
+    )
+
     print("\nIncident Summary:")
     print(f"ID: {summary['incident_id']}")
     print(f"Agent: {summary['agent']}")
